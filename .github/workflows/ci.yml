@@ -43,6 +43,9 @@ jobs:
       - name: Byte-compile feed-fresh
         run: python3 -m compileall -q feed-fresh
 
+      - name: Byte-compile feed-watch
+        run: python3 -m compileall -q feed-watch
+
       - name: Byte-compile dns-watch
         run: python3 -m compileall -q dns-watch
 

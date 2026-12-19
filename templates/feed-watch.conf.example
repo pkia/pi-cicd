@@ -1,0 +1,29 @@
+# feed-watch — example config (copy to /etc/feed-watch.conf, mode 600).
+# See the tool's docstring and docs/layers.md ("feed-fresh").
+#
+# Without this file feed-watch still runs and still exits with feed-fresh's
+# verdict — it just cannot page. The failed unit is what pi-doctor names;
+# the page is the fast path.
+
+# ntfy backbone (publisher user token — never a subscriber token).
+NTFY_URL=http://127.0.0.1:6839
+NTFY_TOKEN=replace-me
+# Existing, already-provisioned topic: no new ACL grant, no ntfy restart.
+NTFY_TOPIC=services
+
+# Where the last verdict is remembered (one small JSON, rewritten atomically,
+# stamped checked_at every run).
+STATE=~/.local/state/feed-watch/state.json
+
+# The page ledger: one line per *published* page — timestamp, verdict word,
+# exit code, the measured age. Default: pages.log beside STATE.
+# `feed-watch --history` prints the last 24 h; past LEDGER_MAX_LINES the
+# file rotates to .1.
+#LEDGER=~/.local/state/feed-watch/pages.log
+#LEDGER_MAX_LINES=2000
+
+# The probe. Absolute path if feed-fresh is not on the unit's PATH.
+FEED_FRESH=feed-fresh
+
+# Publish timeout in seconds — never unbounded (ntfy_lib's rule).
+TIMEOUT_SECS=15

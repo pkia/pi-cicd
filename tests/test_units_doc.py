@@ -32,6 +32,7 @@ EXPECTED_UNITS = {
     "ram-mode",
     "mission-control",
     "feed-fresh",
+    "feed-watch",
 }
 
 REQUIRED_COLUMNS = {"Unit", "Kind", "Schedule", "Config", "State", "Topic", "Verify"}

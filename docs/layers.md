@@ -102,7 +102,7 @@ when green. Config `/etc/loop-heartbeat.conf` keeps the alert target
 and second channel (WhatsApp + ntfy `loop-heartbeat` topic) out of the
 public repo. Poll-based by design: it watches the loop from outside.
 
-## feed-fresh — the devlog's heartbeat tripwire
+## feed-fresh and feed-watch — the devlog's heartbeat tripwire
 
 Hourly. Fetches the published feed, reads the newest **item's** date
 (never `lastBuildDate` — a generator can rebuild a feed around a dead
@@ -113,6 +113,28 @@ verdict cannot be silenced by a stale file — the only trace is the line,
 and the failed unit is the signal pi-doctor's `sys:failed-unit` finding
 picks up in the daily audit. Exit 0 fresh, 1 stale, 2 unmeasurable (a
 feed nobody can fetch or date is never a pass).
+
+`feed-watch` is the paging half — the dns-watch pattern over the same
+probe: hourly, it runs `feed-fresh` once (forwarding its source/clock
+flags verbatim; with none of them the probe runs exactly as the
+feed-fresh timer runs it, its output passing through byte-identically)
+and **pages one ntfy message only when the verdict changes** — the
+stale page names the measured age, the clear page says the feed is
+back, and a standing failure is one message, not one an hour. The first
+fresh run on an empty state is silent; the first broken one pages —
+which is the whole point: the 2026-11-29 → 2026-12-18 devlog blackout
+printed `STALE — … 491.1 h old` to the journal every hour for twenty
+days, and the exit-1 verdict had nowhere to go. Its writes are
+`~/.local/state/feed-watch/state.json` (last verdict, since,
+`checked_at` — the edge trigger) and the page ledger `pages.log` beside
+it — **one line per published page** (timestamp, verdict word, exit
+code, measured age) under feed-watch's own verdict words, rotating to
+`.1` at the cap; `feed-watch --history` reads both and writes nothing.
+The feed-fresh timer is untouched: it keeps failing on a stale feed for
+pi-doctor to name — feed-watch is the fast path beside it, not a
+replacement. Config `/etc/feed-watch.conf`
+(`templates/feed-watch.conf.example`); without it the unit runs and
+fails on a broken verdict but cannot page.
 
 ## DNS watching — dns-check and dns-watch
 

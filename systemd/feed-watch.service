@@ -1,0 +1,21 @@
+[Unit]
+Description=Feed watch - run feed-fresh hourly, page once per verdict change
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ev
+# Absolute path, not %h: a system unit resolves %h from the manager, not User=
+# (the 2026-09-26 cs2-train trap). The tool links into ~/.local/bin via
+# install.sh, and its own config is /etc/feed-watch.conf (owner-provided; the
+# unit runs fine without one, it just cannot page).
+Environment=PATH=/home/ev/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ev/.local/bin/feed-watch --url https://pkia.github.io/feed.xml --max-hours 36
+# The flags are feed-fresh's own, forwarded verbatim: without them the probe
+# would run on its defaults — with them this unit pins exactly what the
+# feed-fresh timer pins. A stale feed is a finding, not a crash: the unit
+# fails on every hourly fire while the feed stays quiet (pi-doctor's
+# sys:failed-unit line names it), and paging is the fast path. No restart loop.
+Restart=no
+TimeoutStartSec=120
