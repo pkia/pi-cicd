@@ -144,7 +144,8 @@ pipeline-check         hourly compliance audit (run via Hermes cron, alerts-only
                        re-enables stopped deploy timers before paging
 pi-doctor              morning self-audit of every project + system (Hermes cron 06:30):
                        repo drift, wedged SDR, disk/temperature, the hourly dns
-                       verdict's age (dns-watch --stale), agent token savings (rtk);
+                       and feed-watch verdicts' age (--stale), agent token
+                       savings (rtk);
                        honours ram-mode parks and NOAA SDR hand-offs (report, never revive)
 loop-heartbeat          dead-man's switch for the scheduled loop (systemd timer)
 ntfy-notify             publish to the ntfy backbone (one topic per job)

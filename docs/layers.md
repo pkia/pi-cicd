@@ -81,6 +81,10 @@ age: `check_dns_watch` runs `dns-watch --stale` and turns 1 (STALE) and 2
 a stopped dns-watch timer used to look exactly like a quiet night. The
 verdict's rule stays in `dns-watch`; the audit only reads it (the tool
 probes nothing and writes nothing, so the check is a reader too).
+`check_feed_watch` does the same for the hourly devlog-feed pager:
+`feed-watch --stale` and the same three verdicts become
+`sys:feed-watch-stale` / `sys:feed-watch-unmeasurable` / `sys:feed-watch-missing`
+findings, because a stopped feed-watch timer also read as a quiet night.
 Deliberate states are *reported, never fixed*: units the
 owner parked with `ram-mode focus` (read live from
 `~/.local/state/ram-mode/stopped`, so `ram-mode restore` is picked up at
@@ -132,7 +136,17 @@ code, measured age) under feed-watch's own verdict words, rotating to
 `.1` at the cap; `feed-watch --history` reads both and writes nothing.
 The feed-fresh timer is untouched: it keeps failing on a stale feed for
 pi-doctor to name — feed-watch is the fast path beside it, not a
-replacement. Config `/etc/feed-watch.conf`
+replacement. Since the page ledger records *pages*, a quiet night is
+byte-identical to a dead timer, so like dns-watch it has its own
+freshness verdict: `feed-watch --stale` reads the state file's own
+`checked_at` and exits **0** fresh, **1** STALE (naming the age, the
+limit and the state path) or **2** unmeasurable (a missing or unreadable
+state file names its path; "cannot measure" is never a pass). The limit
+is `STALE_AFTER_HOURS` (default 2 h against the hourly timer) or
+`--stale-after HOURS`; both readers run no probe and write nothing, and
+pi-doctor's daily report runs `--stale` and turns a STALE or
+unmeasurable verdict into a named finding (a stopped feed-watch timer no
+longer reads as a quiet night). Config `/etc/feed-watch.conf`
 (`templates/feed-watch.conf.example`); without it the unit runs and
 fails on a broken verdict but cannot page.
 

@@ -25,5 +25,10 @@ STATE=~/.local/state/feed-watch/state.json
 # The probe. Absolute path if feed-fresh is not on the unit's PATH.
 FEED_FRESH=feed-fresh
 
+# `feed-watch --stale`'s limit: how long the state file's checked_at may be
+# old before the pi-doctor audit calls the timer dead (default 2 h against
+# the hourly timer — one missed fire is still OK).
+#STALE_AFTER_HOURS=2
+
 # Publish timeout in seconds — never unbounded (ntfy_lib's rule).
 TIMEOUT_SECS=15
