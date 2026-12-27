@@ -1,0 +1,17 @@
+[Unit]
+Description=Check the devlog feed's freshness every hour (pages only on a change)
+
+[Timer]
+# feed-fresh already checks hourly on its own timer; this is the paging half
+# over the same one-GET probe. The page is edge-triggered, so a feed that
+# goes quiet is one message, not one an hour — the 2026-11-29..2026-12-18
+# blackout printed STALE to the journal for twenty days and reached nobody.
+# Offset from feed-fresh's OnBootSec=5min so the two probes of the same feed
+# do not land on the same second.
+OnBootSec=7min
+OnUnitActiveSec=1h
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

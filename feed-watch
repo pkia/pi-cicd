@@ -42,11 +42,22 @@ silent.
                [--url URL | --file PATH] [--max-hours H] [--now WHEN]
                [--dry-run] [-v]
     feed-watch --history [--state FILE] [--ledger FILE]
+    feed-watch --stale [--stale-after HOURS] [--state FILE]
 
 Exit codes: feed-fresh's verdict passes through unchanged (0 fresh,
 1 stale, 2 unmeasurable), and **4** when the probe itself could not
 run. A failing unit is a record the daily pi-doctor audit names; the
 page is the fast path.
+
+`--stale` is the reading that proves the timer is alive (the dns-watch
+contract): no probe, no writes, one line and one exit code — **0** fresh
+("OK — newest run <age>, limit <N> h"), **1** STALE naming the age, the
+limit and the state path, **2** unmeasurable when the state file is
+missing, not JSON, or carries no datable `checked_at` ("cannot measure"
+is never a pass). The limit is `STALE_AFTER_HOURS` (default 2 h against
+the hourly timer) or `--stale-after HOURS`; `--history --stale` prints
+both and takes the verdict's exit code. A dead feed-watch timer used to
+be the same bytes as a quiet night — this is what pi-doctor reads.
 
 The probe stays stateless (feed-fresh's own contract). feed-watch's only
 writes are its own state file (`~/.local/state/feed-watch/state.json`,
@@ -63,6 +74,7 @@ Config (optional, /etc/feed-watch.conf, KEY=VALUE, last occurrence wins):
     LEDGER_MAX_LINES=2000        # past this, pages.log -> pages.log.1
     FEED_FRESH=feed-fresh        # absolute path if not on PATH
     TIMEOUT_SECS=15              # publish timeout, never unbounded
+    STALE_AFTER_HOURS=2          # --stale's limit (hourly timer: 2 misses)
 """
 from __future__ import annotations
 
@@ -91,6 +103,11 @@ PROBE_TIMEOUT = 120
 LEDGER_NAME = "pages.log"
 DEFAULT_LEDGER_MAX = 2000
 HISTORY_HOURS = 24
+
+#: `--stale`'s default limit. The timer fires hourly, so two hours without
+#: a run means a fire was missed (a reboot, a masked timer, a dead manager)
+#: — the same judgement dns-watch made for its own hourly timer.
+DEFAULT_STALE_AFTER = 2.0
 
 #: feed-fresh's own exit contract, spelled where the mapping is built.
 VERDICTS = {
@@ -150,6 +167,8 @@ def load_config(path):
         "ledger": os.path.expanduser(cfg.get("LEDGER") or ""),
         "ledger_max": _count(cfg.get("LEDGER_MAX_LINES"), DEFAULT_LEDGER_MAX),
         "feed_fresh": cfg.get("FEED_FRESH") or DEFAULT_FEED_FRESH,
+        "stale_after": _number(cfg.get("STALE_AFTER_HOURS"),
+                               DEFAULT_STALE_AFTER),
         "timeout": _number(cfg.get("TIMEOUT_SECS"), DEFAULT_TIMEOUT),
     }
 
@@ -169,6 +188,17 @@ def _count(value, default):
     except (TypeError, ValueError):
         return default
     return number if number > 0 else default
+
+
+def _hours(value):
+    """argparse type for --stale-after: a positive number of hours."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return number
 
 
 # ----------------------------------------------------------------- state
@@ -296,6 +326,26 @@ def newest_run(state_path):
 def format_age(stamp, now):
     """`0.4 h ago` — signed, so a clock that stepped back is visible."""
     return f"{(now - stamp).total_seconds() / 3600.0:.1f} h ago"
+
+
+def stale_verdict(state_path, limit_hours, now=None):
+    """One line, one exit code: 0 fresh, 1 STALE, 2 unmeasurable. Writes
+    nothing and runs no probe (dns-watch's `--stale` contract, same words).
+    The reading is the state file's own `checked_at`, which every run
+    stamps — so a timer that has stopped firing is the only thing that can
+    make this old."""
+    now = now or datetime.now(timezone.utc)
+    stamp, reason = newest_run(state_path)
+    if stamp is None:
+        print(f"feed-watch: UNMEASURABLE — {reason}", file=sys.stderr)
+        return 2
+    age = format_age(stamp, now)
+    if (now - stamp).total_seconds() / 3600.0 >= limit_hours:
+        print(f"feed-watch: STALE — newest run {age}, limit "
+              f"{limit_hours:g} h ({state_path})", file=sys.stderr)
+        return 1
+    print(f"feed-watch: OK — newest run {age}, limit {limit_hours:g} h")
+    return 0
 
 
 def print_history(path, state_path=None, now=None, hours=HISTORY_HOURS):
@@ -550,6 +600,14 @@ def main(argv=None):
                     help=f"print the ledger's last {HISTORY_HOURS} h, one line "
                          "per page, and the newest run's age, then exit "
                          "(runs no probe)")
+    ap.add_argument("--stale", action="store_true",
+                    help="print one line on the newest run's age and exit "
+                         "0 fresh / 1 stale / 2 unmeasurable (no probe, no "
+                         "writes)")
+    ap.add_argument("--stale-after", type=_hours, default=None,
+                    metavar="HOURS",
+                    help="--stale with this limit instead of "
+                         f"STALE_AFTER_HOURS ({DEFAULT_STALE_AFTER:g} h)")
     ap.add_argument("--dry-run", action="store_true",
                     help="print the decision; publish and write nothing")
     ap.add_argument("-v", "--verbose", action="store_true",
@@ -559,6 +617,12 @@ def main(argv=None):
     cfg = load_config(args.config)
     state_path = os.path.expanduser(args.state) if args.state else cfg["state"]
     ledger_file = ledger_path(cfg, state_path, args.ledger)
+    if args.stale or args.stale_after is not None:
+        limit = args.stale_after if args.stale_after is not None \
+            else cfg["stale_after"]
+        if args.history:
+            print_history(ledger_file, state_path)
+        return stale_verdict(state_path, limit)
     if args.history:
         return print_history(ledger_file, state_path)
     return run(cfg, state_path, url=args.url, path=args.file,

@@ -30,8 +30,8 @@ Safe fixes applied automatically:
                                                decides revert vs fix-forward)
 
 System checks: disk %, CPU temp, memory, rpi-connect leak, AdGuard DNS,
-failed units, dns-watch's freshness verdict (`--stale`), loop-heartbeat/
-doctor state health.
+failed units, dns-watch's and feed-watch's freshness verdicts (`--stale`),
+loop-heartbeat/doctor state health.
 
 Output: human report; exit 0 always (never breaks cron). Alerts only on
 actionable findings; all-green runs are silent except --verbose.
@@ -632,6 +632,65 @@ def check_dns_watch(tool=None, state=None):
     return [f"sys:dns-watch-error — --stale exited {rc}: {detail}"], []
 
 
+# ----------------------------------------------------- feed-watch freshness
+# Same shape one tool over: feed-watch pages the devlog's stale verdict, but
+# a *stopped* feed-watch timer is the same bytes as a quiet night — the
+# hourly state file's checked_at is the only thing that moves. `feed-watch
+# --stale` turns that into the dns-watch verdict (0 fresh / 1 STALE / 2
+# unmeasurable); this puts it in the morning report. The rule and its
+# wording stay in feed-watch; the audit only reads them.
+
+FEED_WATCH_STATE_ENV = "PI_DOCTOR_FEED_WATCH_STATE"
+FEED_WATCH_TOOL_ENV = "PI_DOCTOR_FEED_WATCH"
+
+
+def _feed_watch_tool():
+    """Find feed-watch: explicit override, then PATH, then the copy that
+    ships beside this script (realpath first, so the installed symlink
+    resolves to the repo next to both tools — the 11-18 lesson)."""
+    override = os.environ.get(FEED_WATCH_TOOL_ENV)
+    if override:
+        return override
+    found = shutil.which("feed-watch")
+    if found:
+        return found
+    beside = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                          "feed-watch")
+    return beside if os.path.isfile(beside) else None
+
+
+def check_feed_watch(tool=None, state=None):
+    """Is the hourly devlog-feed pager still running? -> (findings, fixes).
+
+    The reading is `feed-watch --stale`'s own verdict — 0 fresh, 1 STALE,
+    2 unmeasurable — never a second implementation of its age rule. A
+    missing or unreadable state file is a fault too: "cannot measure" is
+    not a pass, or a deleted state file would read as a healthy night.
+    """
+    tool = tool or _feed_watch_tool()
+    if not tool or not os.path.exists(tool):
+        return ([f"sys:feed-watch-missing — no feed-watch at "
+                 f"{tool or 'PATH'} or beside pi-doctor; the hourly verdict "
+                 f"cannot be read"], [])
+    state = state or os.environ.get(FEED_WATCH_STATE_ENV)
+    cmd = [sys.executable, tool, "--stale"]
+    if state:
+        cmd += ["--state", state]
+    rc, out, err = run_full(cmd, timeout=30)
+    lines = (err or out or "").strip().splitlines()
+    line = lines[-1].strip() if lines else ""
+    if line.startswith("feed-watch:"):
+        line = line.split(":", 1)[1].strip()
+    if rc == 0:
+        return [], []
+    if rc == 1:
+        return [f"sys:feed-watch-stale — {_detail(line)}"], []
+    if rc == 2:
+        return [f"sys:feed-watch-unmeasurable — {_detail(line)}"], []
+    detail = line or "no output"
+    return [f"sys:feed-watch-error — --stale exited {rc}: {detail}"], []
+
+
 def check_rtk():
     """RTK (Rust Token Killer) savings summary — informational only."""
     import shutil, subprocess
@@ -1002,6 +1061,16 @@ def main():
     except Exception as e:
         all_findings.append(
             f"doctor:dns-watch:check-error {type(e).__name__}: {e}")
+    try:
+        # The hourly feed pager's own age — the same blindness one tool
+        # over: a dead feed-watch timer reads as a quiet night. `--stale`
+        # probes nothing and writes nothing, so this stays a reader.
+        f, x = check_feed_watch()
+        all_findings += f
+        all_fixes += x
+    except Exception as e:
+        all_findings.append(
+            f"doctor:feed-watch:check-error {type(e).__name__}: {e}")
     try:
         # The dark-window check is only worth anything if its unit is armed:
         # a re-image or a failed install leaves it absent and silent.

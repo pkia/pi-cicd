@@ -319,6 +319,25 @@ sudo systemctl daemon-reload
 sudo systemctl enable --quiet --now feed-fresh.timer
 echo "feed-fresh timer installed and active"
 
+# feed-watch: the paging half of feed-fresh — same probe, run hourly, one
+# ntfy page when the feed flips stale (naming the age), one when it clears,
+# silent in between (the dns-watch pattern). Born from the 2026-11-29 →
+# 12-18 blackout: feed-fresh printed STALE to the journal every hour for
+# twenty days and exited 1 — the verdict had nowhere to go. The probe stays
+# stateless; feed-watch writes only its state file and the page ledger
+# (~/.local/state/feed-watch/{state.json,pages.log}; `--history` reads them).
+# The feed-fresh timer above is untouched and keeps failing on a stale feed —
+# this is the fast path beside it, not a replacement.
+# Paging needs /etc/feed-watch.conf (templates/feed-watch.conf.example);
+# without it the unit still runs and still fails on a stale verdict — it just
+# cannot page, which is the truthful state of the fast path until the owner
+# writes that file.
+sudo cp "$REPO_DIR/systemd/feed-watch.service" \
+        "$REPO_DIR/systemd/feed-watch.timer" /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --quiet --now feed-watch.timer
+echo "feed-watch timer installed and active (pages need /etc/feed-watch.conf)"
+
 # dns-watch: dns-check on a timer, paging once per verdict change. Born from
 # the 2026-11-16 outage (docs/incidents/2026-11-16-dns-outage.md): the profile
 # wrote a header-only /etc/resolv.conf, every hostname died, and nothing on the

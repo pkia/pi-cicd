@@ -16,6 +16,7 @@ decommission
 dns-check
 dns-watch
 feed-fresh
+feed-watch
 journal-receipt
 loop-heartbeat
 metric-alert

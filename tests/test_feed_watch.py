@@ -33,6 +33,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 TOOL = REPO / "feed-watch"
@@ -480,3 +482,146 @@ def test_probe_resolves_to_the_sibling_without_path(tmp_path):
         assert proc.returncode == 1, proc.stdout + proc.stderr
         assert len(sink.posts) == 1
         assert read_state(state)["status"] == "stale"
+
+
+# ------------------------------------------------------------- --stale
+# The 2026-12-25 row: feed-watch has no age verdict of its own, so a dead
+# timer looked like a quiet night. These drive the real CLI against state
+# fixtures at the wall clock (the store is written by run(), so the shape
+# is the one run() writes).
+
+def write_run_state(path, hours_ago=0.4, name="state.json"):
+    """A state.json as run() leaves it, stamped hours_ago from now."""
+    stamp = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+    record = {"status": "fresh", "exit_code": 0,
+              "since": stamp.isoformat(timespec="seconds"),
+              "checked_at": stamp.isoformat(timespec="seconds"), "pages": 0}
+    (path / name).write_text(json.dumps(record), encoding="utf-8")
+    return record
+
+
+def reader(tmp_path, *flags, state=None, conf=None):
+    """Run feed-watch's reader flags: no probe, no ntfy, no config needed."""
+    cfg = conf or (tmp_path / "no-such.conf")
+    env = dict(os.environ)
+    env["NTFY_MUTE_FILE"] = str(tmp_path / "no-such-mute")
+    argv = [sys.executable, str(TOOL), "--config", str(cfg)]
+    if state is not None:
+        argv += ["--state", str(state)]
+    argv += list(flags)
+    return subprocess.run(argv, env=env, cwd=str(REPO),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, timeout=60, check=False)
+
+
+def test_a_three_hour_old_state_is_stale(tmp_path):
+    """The row's headline: three hours with no run is a fault, not silence."""
+    write_run_state(tmp_path, hours_ago=3.5)
+    state = tmp_path / "state.json"
+    before = state.read_bytes()
+    proc = reader(tmp_path, "--stale", state=state)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "feed-watch: STALE — newest run 3.5 h ago" in proc.stderr
+    assert "limit 2 h" in proc.stderr
+    assert str(state) in proc.stderr
+    assert proc.stdout == ""
+    assert state.read_bytes() == before
+
+
+def test_a_fresh_state_passes(tmp_path):
+    write_run_state(tmp_path, hours_ago=0.4)
+    state = tmp_path / "state.json"
+    proc = reader(tmp_path, "--stale", state=state)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.strip() == (
+        "feed-watch: OK — newest run 0.4 h ago, limit 2 h"), proc.stdout
+    assert proc.stderr == ""
+
+
+def test_a_missing_state_is_unmeasurable_not_fresh(tmp_path):
+    state = tmp_path / "never-written.json"
+    proc = reader(tmp_path, "--stale", state=state)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "UNMEASURABLE" in proc.stderr
+    assert str(state) in proc.stderr
+    assert proc.stdout == ""
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("content, named", [
+    ("{not json", "is not JSON"),
+    ('["a list"]', "is not an object"),
+    ('{"status": "fresh"}', "carries no checked_at"),
+    ('{"checked_at": "yesterday"}', "unparseable checked_at"),
+])
+def test_a_state_the_tool_cannot_date_is_unmeasurable(tmp_path, content,
+                                                      named):
+    state = tmp_path / "state.json"
+    state.write_text(content, encoding="utf-8")
+    proc = reader(tmp_path, "--stale", state=state)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "UNMEASURABLE" in proc.stderr and named in proc.stderr
+    assert str(state) in proc.stderr
+
+
+def test_stale_after_moves_the_limit_and_config_sets_the_default(tmp_path):
+    write_run_state(tmp_path, hours_ago=3.5)
+    state = tmp_path / "state.json"
+    lenient = reader(tmp_path, "--stale-after", "4", state=state)
+    assert lenient.returncode == 0, lenient.stdout + lenient.stderr
+    assert "limit 4 h" in lenient.stdout
+    strict = reader(tmp_path, "--stale-after", "1", state=state)
+    assert strict.returncode == 1, strict.stdout + strict.stderr
+    assert "limit 1 h" in strict.stderr
+    conf = tmp_path / "feed-watch.conf"
+    conf.write_text("STALE_AFTER_HOURS=5\n", encoding="utf-8")
+    configured = reader(tmp_path, "--stale", state=state, conf=conf)
+    assert configured.returncode == 0, configured.stdout + configured.stderr
+    assert "limit 5 h" in configured.stdout
+
+
+def test_a_bad_stale_after_is_refused(tmp_path):
+    write_run_state(tmp_path, hours_ago=0.1)
+    state = tmp_path / "state.json"
+    proc = reader(tmp_path, "--stale-after", "0", state=state)
+    assert proc.returncode == 2
+    assert "must be greater than zero" in proc.stderr
+
+
+def test_a_future_stamp_is_not_stale(tmp_path):
+    write_run_state(tmp_path, hours_ago=-1.0)
+    state = tmp_path / "state.json"
+    proc = reader(tmp_path, "--stale", state=state)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "-1.0 h ago" in proc.stdout
+
+
+def test_the_readers_run_no_probe_and_write_nothing(tmp_path):
+    """Both readers are cheap and inert: a broken FEED_FRESH cannot matter."""
+    write_run_state(tmp_path, hours_ago=3.5)
+    state = tmp_path / "state.json"
+    ledger = tmp_path / "pages.log"
+    old = datetime.now(timezone.utc) - timedelta(hours=30)
+    ledger.write_text(
+        f"{old.isoformat(timespec='seconds')}"
+        "  stale          rc=1    age=40.0\n", encoding="utf-8")
+    conf = tmp_path / "feed-watch.conf"
+    conf.write_text("FEED_FRESH=/no/such/probe\n", encoding="utf-8")
+
+    def snapshot():
+        return {p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in (state, ledger)}
+
+    before = snapshot()
+    stale = reader(tmp_path, "--stale", state=state, conf=conf)
+    history = reader(tmp_path, "--history", state=state, conf=conf)
+    both = reader(tmp_path, "--history", "--stale", state=state, conf=conf)
+    assert stale.returncode == 1
+    assert history.returncode == 0
+    assert both.returncode == 1
+    assert "newest run:" in both.stdout
+    assert "0 page(s) in the last 24 h" in both.stdout
+    assert snapshot() == before
+    assert not (tmp_path / "state.json.tmp").exists()
+    assert "could not run" not in (stale.stderr + history.stdout
+                                   + both.stderr)
