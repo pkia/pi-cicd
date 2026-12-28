@@ -85,6 +85,12 @@ probes nothing and writes nothing, so the check is a reader too).
 `feed-watch --stale` and the same three verdicts become
 `sys:feed-watch-stale` / `sys:feed-watch-unmeasurable` / `sys:feed-watch-missing`
 findings, because a stopped feed-watch timer also read as a quiet night.
+The timer's own unit state comes first: an absent (`not-found`) or
+disabled/masked `feed-watch.timer` is a `note:` in the report's Notes
+section and its verdict is not read — "never installed" and "dead" no
+longer produce the same unmeasurable page. A loaded, enabled timer is
+read exactly as before; a host where systemd cannot answer (CI) keeps the
+verdict read.
 Deliberate states are *reported, never fixed*: units the
 owner parked with `ram-mode focus` (read live from
 `~/.local/state/ram-mode/stopped`, so `ram-mode restore` is picked up at
@@ -146,7 +152,8 @@ is `STALE_AFTER_HOURS` (default 2 h against the hourly timer) or
 `--stale-after HOURS`; both readers run no probe and write nothing, and
 pi-doctor's daily report runs `--stale` and turns a STALE or
 unmeasurable verdict into a named finding (a stopped feed-watch timer no
-longer reads as a quiet night). Config `/etc/feed-watch.conf`
+longer reads as a quiet night), unless the timer unit itself is absent or
+disabled — then it is a quiet note, not a page. Config `/etc/feed-watch.conf`
 (`templates/feed-watch.conf.example`); without it the unit runs and
 fails on a broken verdict but cannot page.
 

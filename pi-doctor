@@ -642,6 +642,7 @@ def check_dns_watch(tool=None, state=None):
 
 FEED_WATCH_STATE_ENV = "PI_DOCTOR_FEED_WATCH_STATE"
 FEED_WATCH_TOOL_ENV = "PI_DOCTOR_FEED_WATCH"
+FEED_WATCH_TIMER_UNIT = "feed-watch.timer"
 
 
 def _feed_watch_tool():
@@ -659,19 +660,64 @@ def _feed_watch_tool():
     return beside if os.path.isfile(beside) else None
 
 
-def check_feed_watch(tool=None, state=None):
-    """Is the hourly devlog-feed pager still running? -> (findings, fixes).
+def _feed_watch_timer_props():
+    """`systemctl show` the timer itself: installed/armed or not."""
+    rc, out = run(["systemctl", "show", FEED_WATCH_TIMER_UNIT,
+                   "-p", "LoadState", "-p", "UnitFileState",
+                   "-p", "ActiveState"], timeout=20)
+    if rc != 0:
+        return {}
+    return parse_unit_props(out)
 
-    The reading is `feed-watch --stale`'s own verdict — 0 fresh, 1 STALE,
-    2 unmeasurable — never a second implementation of its age rule. A
-    missing or unreadable state file is a fault too: "cannot measure" is
-    not a pass, or a deleted state file would read as a healthy night.
+
+def feed_watch_timer_note(props):
+    """-> a quiet note when the timer is absent or switched off, else None.
+
+    An absent or disabled feed-watch timer is a deliberate state, not a
+    fault: the hourly pager is simply not part of this box. Reading its
+    state file anyway would page `unmeasurable` forever — the same bytes a
+    genuinely dead timer would produce, which is the blindness this
+    distinction closes. None means "cannot tell" (a host with no systemd
+    answering, e.g. CI): the verdict is then read exactly as before.
     """
+    if not props.get("LoadState"):
+        return None
+    load = props["LoadState"]
+    unit_state = props.get("UnitFileState") or "unknown"
+    if load == "not-found":
+        return (f"note:{FEED_WATCH_TIMER_UNIT} is not installed — the hourly "
+                f"feed pager has never been set up here; its verdict is not "
+                f"read")
+    if load == "masked" or unit_state in ("masked", "disabled"):
+        word = "masked" if "masked" in (load, unit_state) else unit_state
+        return (f"note:{FEED_WATCH_TIMER_UNIT} is {word} — the hourly feed "
+                f"pager is switched off; its verdict is not read")
+    return None
+
+
+def check_feed_watch(tool=None, state=None, timer_props=None):
+    """Is the hourly devlog-feed pager still running? -> (findings, fixes,
+    info).
+
+    The timer's own unit state comes first: an absent or disabled timer is
+    reported as a quiet note and its verdict is not read (there is nothing
+    to distinguish "never installed" from "dead" in a state file that was
+    never written). With the timer loaded and enabled the reading is
+    `feed-watch --stale`'s own verdict — 0 fresh, 1 STALE, 2 unmeasurable —
+    never a second implementation of its age rule. A missing or unreadable
+    state file is a fault too: "cannot measure" is not a pass, or a deleted
+    state file would read as a healthy night.
+    """
+    if timer_props is None:
+        timer_props = _feed_watch_timer_props()
+    note = feed_watch_timer_note(timer_props)
+    if note:
+        return [], [], [note]
     tool = tool or _feed_watch_tool()
     if not tool or not os.path.exists(tool):
         return ([f"sys:feed-watch-missing — no feed-watch at "
                  f"{tool or 'PATH'} or beside pi-doctor; the hourly verdict "
-                 f"cannot be read"], [])
+                 f"cannot be read"], [], [])
     state = state or os.environ.get(FEED_WATCH_STATE_ENV)
     cmd = [sys.executable, tool, "--stale"]
     if state:
@@ -682,13 +728,13 @@ def check_feed_watch(tool=None, state=None):
     if line.startswith("feed-watch:"):
         line = line.split(":", 1)[1].strip()
     if rc == 0:
-        return [], []
+        return [], [], []
     if rc == 1:
-        return [f"sys:feed-watch-stale — {_detail(line)}"], []
+        return [f"sys:feed-watch-stale — {_detail(line)}"], [], []
     if rc == 2:
-        return [f"sys:feed-watch-unmeasurable — {_detail(line)}"], []
+        return [f"sys:feed-watch-unmeasurable — {_detail(line)}"], [], []
     detail = line or "no output"
-    return [f"sys:feed-watch-error — --stale exited {rc}: {detail}"], []
+    return [f"sys:feed-watch-error — --stale exited {rc}: {detail}"], [], []
 
 
 def check_rtk():
@@ -1065,9 +1111,10 @@ def main():
         # The hourly feed pager's own age — the same blindness one tool
         # over: a dead feed-watch timer reads as a quiet night. `--stale`
         # probes nothing and writes nothing, so this stays a reader.
-        f, x = check_feed_watch()
+        f, x, i = check_feed_watch()
         all_findings += f
         all_fixes += x
+        all_info += i
     except Exception as e:
         all_findings.append(
             f"doctor:feed-watch:check-error {type(e).__name__}: {e}")
@@ -1160,8 +1207,13 @@ def format_report(findings, fixes, now, info=None):
     # Deliberate states, not faults: reported, never alerted.
     dark = [x for x in info if x.startswith("dark:")]
     timer = [x for x in info if x.startswith("timer:")]
-    parks = [x for x in info if not x.startswith(("retired:", "dark:", "timer:"))]
+    notes = [x for x in info if x.startswith("note:")]
+    parks = [x for x in info
+             if not x.startswith(("retired:", "dark:", "timer:", "note:"))]
     retired = [x for x in info if x.startswith("retired:")]
+    if notes:
+        lines.append("Notes:")
+        lines += [f"  ℹ {x.split(':', 1)[1].strip()}" for x in notes]
     if parks:
         lines.append("Parks / hand-offs (expected):")
         lines += [f"  ⏸ {x}" for x in parks]

@@ -793,6 +793,8 @@ def _quiet_audit(monkeypatch, tmp_path):
     # The feed-watch reader is real too; point it at a fresh fixture so it
     # is silent and the box's own state is never read (the 10-27 lesson).
     monkeypatch.setenv(doc.FEED_WATCH_STATE_ENV, str(_feed_state(tmp_path, 0.4)))
+    monkeypatch.setattr(doc, "_feed_watch_timer_props",
+                        lambda: dict(FEED_TIMER_ENABLED))
     alerts = []
     monkeypatch.setattr(doc, "send_alert", lambda s, b: alerts.append((s, b)))
     return alerts
@@ -851,11 +853,22 @@ def _feed_state(tmp_path, hours, name="feed-state.json"):
     return p
 
 
-def test_stale_feed_verdict_names_age_limit_and_path(tmp_path):
+FEED_TIMER_ENABLED = {"LoadState": "loaded", "UnitFileState": "enabled",
+                      "ActiveState": "active"}
+
+
+def _feed_timer(monkeypatch, **overrides):
+    props = dict(FEED_TIMER_ENABLED, **overrides)
+    monkeypatch.setattr(doc, "_feed_watch_timer_props", lambda: props)
+    return props
+
+
+def test_stale_feed_verdict_names_age_limit_and_path(tmp_path, monkeypatch):
     import re
+    _feed_timer(monkeypatch)
     state = _feed_state(tmp_path, 3.5)
-    findings, fixes = doc.check_feed_watch(state=str(state))
-    assert fixes == []
+    findings, fixes, infos = doc.check_feed_watch(state=str(state))
+    assert fixes == [] and infos == []
     assert len(findings) == 1
     f = findings[0]
     assert f.startswith("sys:feed-watch-stale — "), f
@@ -867,35 +880,39 @@ def test_stale_feed_verdict_names_age_limit_and_path(tmp_path):
     assert "Needs attention:" in report and "feed-watch-stale" in report
 
 
-def test_fresh_feed_verdict_adds_nothing(tmp_path):
+def test_fresh_feed_verdict_adds_nothing(tmp_path, monkeypatch):
+    _feed_timer(monkeypatch)
     state = _feed_state(tmp_path, 0.4)
-    assert doc.check_feed_watch(state=str(state)) == ([], [])
+    assert doc.check_feed_watch(state=str(state)) == ([], [], [])
     report = doc.format_report([], [], None)
     assert "feed-watch" not in report and "All projects healthy" in report
 
 
-def test_missing_feed_state_is_a_fault_never_a_pass(tmp_path):
+def test_missing_feed_state_is_a_fault_never_a_pass(tmp_path, monkeypatch):
+    _feed_timer(monkeypatch)
     missing = tmp_path / "gone.json"
-    findings, fixes = doc.check_feed_watch(state=str(missing))
-    assert fixes == []
+    findings, fixes, infos = doc.check_feed_watch(state=str(missing))
+    assert fixes == [] and infos == []
     assert len(findings) == 1
     assert findings[0].startswith("sys:feed-watch-unmeasurable — "), findings
     assert str(missing) in findings[0]
     assert doc._key(findings[0]) == "sys:feed-watch-unmeasurable"
 
 
-def test_unreadable_feed_state_is_a_fault_naming_the_path(tmp_path):
+def test_unreadable_feed_state_is_a_fault_naming_the_path(tmp_path, monkeypatch):
+    _feed_timer(monkeypatch)
     junk = tmp_path / "junk.json"
     junk.write_text("{not json")
-    findings, _ = doc.check_feed_watch(state=str(junk))
+    findings, _, _ = doc.check_feed_watch(state=str(junk))
     assert len(findings) == 1
     assert findings[0].startswith("sys:feed-watch-unmeasurable — "), findings
     assert str(junk) in findings[0] and "not JSON" in findings[0]
 
 
 def test_missing_feed_watch_tool_is_a_fault(monkeypatch):
+    _feed_timer(monkeypatch)
     monkeypatch.setattr(doc, "_feed_watch_tool", lambda: None)
-    findings, _ = doc.check_feed_watch()
+    findings, _, _ = doc.check_feed_watch()
     assert len(findings) == 1
     assert findings[0].startswith("sys:feed-watch-missing — "), findings
     assert doc._key(findings[0]) == "sys:feed-watch-missing"
@@ -907,6 +924,74 @@ def test_feed_watch_finding_key_survives_a_moving_age():
     a = doc._key("sys:feed-watch-stale — newest run 2.6 h ago, limit 2 h (/s)")
     b = doc._key("sys:feed-watch-stale — newest run 9.9 h ago, limit 2 h (/s)")
     assert a == b == "sys:feed-watch-stale"
+
+
+# ------------------------------------------ feed-watch timer: absent vs dead
+# An absent or disabled timer is not the same reading as a dead one: it is a
+# deliberate state. The audit names it in a note and does not page; a timer
+# that is loaded and enabled is read exactly as before, so a stale state
+# still pages. No systemd answering (CI) keeps the old verdict read.
+
+def test_absent_feed_watch_timer_is_a_note_not_a_page(tmp_path, monkeypatch,
+                                                      capsys):
+    stale = _feed_state(tmp_path, 3.5, name="feed-stale-absent.json")
+    _feed_timer(monkeypatch, LoadState="not-found", UnitFileState="",
+                ActiveState="inactive")
+    findings, fixes, infos = doc.check_feed_watch(state=str(stale))
+    assert findings == [] and fixes == []
+    assert len(infos) == 1 and infos[0].startswith("note:"), infos
+    assert doc.FEED_WATCH_TIMER_UNIT in infos[0]
+    assert "not installed" in infos[0]
+    report = doc.format_report([], [], None, infos)
+    assert "Notes:" in report and doc.FEED_WATCH_TIMER_UNIT in report
+    assert "Needs attention" not in report
+    assert "Parks / hand-offs" not in report        # its own bucket
+
+    # Through main(): the stale state exists but the absent unit must not page
+    alerts = _quiet_audit(monkeypatch, tmp_path)
+    _feed_timer(monkeypatch, LoadState="not-found", UnitFileState="",
+                ActiveState="inactive")
+    monkeypatch.setenv(doc.FEED_WATCH_STATE_ENV, str(stale))
+    assert doc.main() == 0
+    out = capsys.readouterr().out
+    assert "Notes:" in out and "feed-watch.timer" in out and "not installed" in out
+    assert "Needs attention" not in out
+    assert alerts == []
+
+
+def test_disabled_or_masked_feed_watch_timer_is_a_quiet_note(monkeypatch):
+    for props in (dict(LoadState="loaded", UnitFileState="disabled",
+                       ActiveState="inactive"),
+                  dict(LoadState="masked", UnitFileState="masked",
+                       ActiveState="inactive")):
+        _feed_timer(monkeypatch, **props)
+        findings, fixes, infos = doc.check_feed_watch(
+            state="/nonexistent/feed-state.json")
+        assert findings == [] and fixes == [], props
+        assert len(infos) == 1 and doc.FEED_WATCH_TIMER_UNIT in infos[0], props
+        assert any(w in infos[0] for w in ("disabled", "masked")), infos
+
+
+def test_enabled_timer_with_stale_state_still_pages(tmp_path, monkeypatch,
+                                                   capsys):
+    alerts = _quiet_audit(monkeypatch, tmp_path)
+    state = _feed_state(tmp_path, 3.5, name="feed-stale-enabled.json")
+    monkeypatch.setenv(doc.FEED_WATCH_STATE_ENV, str(state))
+    assert doc.main() == 0
+    out = capsys.readouterr().out
+    assert "Needs attention:" in out and "feed-watch-stale" in out
+    assert "3.5 h ago" in out
+    assert len(alerts) == 1                          # paged exactly as today
+
+
+def test_unknown_timer_state_reads_verdict_as_before(tmp_path, monkeypatch):
+    """A host where systemctl cannot answer (CI) must not invent a note."""
+    monkeypatch.setattr(doc, "_feed_watch_timer_props", lambda: {})
+    state = _feed_state(tmp_path, 3.5, name="feed-stale-ci.json")
+    findings, fixes, infos = doc.check_feed_watch(state=str(state))
+    assert infos == [] and fixes == []
+    assert len(findings) == 1
+    assert findings[0].startswith("sys:feed-watch-stale — "), findings
 
 
 def test_audit_prints_the_stale_feed_verdict_and_repeats(tmp_path, monkeypatch,
@@ -944,7 +1029,7 @@ def test_fresh_feed_verdict_leaves_the_audit_byte_identical(tmp_path,
     with_reader = capsys.readouterr().out
     assert "feed-watch" not in with_reader
 
-    monkeypatch.setattr(doc, "check_feed_watch", lambda *a, **k: ([], []))
+    monkeypatch.setattr(doc, "check_feed_watch", lambda *a, **k: ([], [], []))
     assert doc.main() == 0
     without_reader = capsys.readouterr().out
 
