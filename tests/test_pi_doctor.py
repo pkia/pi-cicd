@@ -786,6 +786,10 @@ def _quiet_audit(monkeypatch, tmp_path):
     monkeypatch.setattr(doc, "check_system", lambda: ([], []))
     monkeypatch.setattr(doc, "check_sdr", lambda: ([], []))
     monkeypatch.setattr(doc, "check_mute", lambda: ([], []))
+    # dns-watch's reader is stubbed inert too: on CI there is no state file
+    # and it would add a host-dependent sys:dns-watch-unmeasurable fault to
+    # every report asserted here (the 10-27 lesson, one reader later).
+    monkeypatch.setattr(doc, "check_dns_watch", lambda: ([], []))
     monkeypatch.setattr(doc, "check_boot_timer", lambda: ([], []))
     monkeypatch.setattr(doc, "check_dark_window", lambda *a, **k: (None, None))
     monkeypatch.setattr(doc, "_recent_heals", lambda *a, **k: 0)
