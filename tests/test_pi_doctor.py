@@ -786,6 +786,11 @@ def _quiet_audit(monkeypatch, tmp_path):
     monkeypatch.setattr(doc, "check_system", lambda: ([], []))
     monkeypatch.setattr(doc, "check_sdr", lambda: ([], []))
     monkeypatch.setattr(doc, "check_mute", lambda: ([], []))
+    # Point dns-watch's reader at a fresh fixture too: on CI there is no
+    # state file and it would add a host-dependent
+    # sys:dns-watch-unmeasurable fault to every report asserted here (the
+    # 10-27 lesson, one reader later).
+    monkeypatch.setenv(doc.DNS_WATCH_STATE_ENV, str(_dns_state(tmp_path, 0.4, name="dns-fresh-quiet.json")))
     monkeypatch.setattr(doc, "check_boot_timer", lambda: ([], []))
     monkeypatch.setattr(doc, "check_dark_window", lambda *a, **k: (None, None))
     monkeypatch.setattr(doc, "_recent_heals", lambda *a, **k: 0)
@@ -825,7 +830,7 @@ def test_fresh_verdict_leaves_the_audit_byte_identical(tmp_path, monkeypatch,
     """Acceptance: with a fresh verdict the rest of the report is exactly
     today's — compared against the same audit with the new reader absent."""
     _quiet_audit(monkeypatch, tmp_path)
-    monkeypatch.setenv(doc.DNS_WATCH_STATE_ENV, str(_dns_state(tmp_path, 0.4)))
+    monkeypatch.setenv(doc.DNS_WATCH_STATE_ENV, str(_dns_state(tmp_path, 0.4, name="dns-fresh-quiet.json")))
 
     assert doc.main() == 0
     with_reader = capsys.readouterr().out
