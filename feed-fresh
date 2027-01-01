@@ -13,6 +13,8 @@ It is a **gate, not a daemon**: one fetch, one line, one exit code.
 
     feed-fresh [--url URL | --file PATH] [--max-hours H]
                [--now ISO8601] [--json] [-v]
+    feed-fresh [--url URL | --file PATH] --expect-date YYYY-MM-DD
+               [--now ISO8601] [--json] [-v]
 
 Exit codes (the contract a caller branches on):
     0  fresh       — one OK line naming the newest item's age
@@ -20,6 +22,17 @@ Exit codes (the contract a caller branches on):
                      names the hours since the last post and the limit
     2  unmeasurable — the feed could not be fetched, parsed, or carried
                      no dated item; the reason is named
+
+**Slot mode (`--expect-date YYYY-MM-DD`)** is the second way to fail, for
+a caller that knows which daily post should already exist (a 07:30
+check on the 07:00 devlog slot). It compares the calendar date carried
+by the newest item's own timestamp with the expected date — exit **1**
+with `SLOT MISSING` naming the missing date when the newest item is
+dated earlier, exit **0** when a post carrying that date (or a later
+one) is present. The date comparison is the whole verdict in slot mode:
+`--max-hours` is not consulted. Without the flag nothing changes — the
+output, the JSON shape and the exit codes are byte-identical to the
+age-only check.
 
 **Stateless by design.** It writes nothing anywhere: no state file, no
 cache, no dedupe record — the only trace a run leaves is its own log
@@ -45,6 +58,7 @@ from __future__ import annotations
 import argparse
 import email.utils
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -128,8 +142,13 @@ def newest_item_date(xml_text):
 
 # ------------------------------------------------------------------ check
 
-def check(xml_text, now, max_hours):
-    """Measure one feed. Returns a result dict; never raises on bad input."""
+def check(xml_text, now, max_hours, expect_date=None):
+    """Measure one feed. Returns a result dict; never raises on bad input.
+
+    With expect_date (a datetime.date) the verdict is the devlog slot: a
+    newest item dated earlier is state "missing" (exit 1), otherwise
+    "fresh" — the age limit is not consulted in slot mode.
+    """
     result = {"state": "error", "reason": None, "newest": None, "title": None,
               "age_hours": None, "max_hours": max_hours}
     try:
@@ -145,6 +164,16 @@ def check(xml_text, now, max_hours):
         age_hours = 0.0
     result.update(state="stale" if age_hours > max_hours else "fresh",
                   newest=newest, title=title, age_hours=age_hours)
+    if expect_date is not None:
+        slot = expect_date.isoformat()
+        newest_date = newest.date().isoformat()
+        result["expect_date"] = slot
+        result["newest_date"] = newest_date
+        if newest.date() < expect_date:
+            result["state"] = "missing"
+            result["reason"] = f"no post for the devlog slot dated {slot}"
+        else:
+            result["state"] = "fresh"
     return result
 
 
@@ -153,9 +182,16 @@ def format_line(result):
         return f"feed-fresh: UNMEASURABLE — {result['reason']}"
     when = result["newest"].isoformat()
     age = result["age_hours"]
+    if result["state"] == "missing":
+        return (f"feed-fresh: SLOT MISSING — no post dated "
+                f"{result['expect_date']} (newest post is dated "
+                f"{result['newest_date']}, {when})")
     if result["state"] == "fresh":
-        return (f"feed-fresh: OK — newest post {when}, {age:.1f} h old "
+        line = (f"feed-fresh: OK — newest post {when}, {age:.1f} h old "
                 f"(limit {result['max_hours']:g} h)")
+        if result.get("expect_date"):
+            line += f"; devlog slot {result['expect_date']} present"
+        return line
     return (f"feed-fresh: STALE — newest post {when}, {age:.1f} h old, "
             f"limit {result['max_hours']:g} h: the devlog has not posted for "
             f"{age:.1f} h")
@@ -168,6 +204,18 @@ def parse_now(value):
     if dt is None:
         raise argparse.ArgumentTypeError(f"not a date: {value!r}")
     return dt
+
+
+def parse_expect_date(value):
+    """Strict YYYY-MM-DD -> date, for --expect-date."""
+    text = (value or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {value!r}")
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"not a YYYY-MM-DD date: {value!r}") from exc
 
 
 def json_safe(result):
@@ -189,6 +237,10 @@ def main(argv=None):
                     help=f"staleness limit in hours (default {DEFAULT_MAX_HOURS:g})")
     ap.add_argument("--now", default=None,
                     help="evaluate as of this time (RFC 822 or ISO 8601); default: now")
+    ap.add_argument("--expect-date", type=parse_expect_date, default=None,
+                    metavar="YYYY-MM-DD",
+                    help="slot mode: exit 1 naming the missing date unless the "
+                         "newest item's local date is on or after this date")
     ap.add_argument("--json", action="store_true", help="machine-readable result on stdout")
     ap.add_argument("-v", "--verbose", action="store_true", help="print the source used")
     args = ap.parse_args(argv)
@@ -201,8 +253,10 @@ def main(argv=None):
         result = {"state": "error", "reason": f"could not read feed: {reason}",
                   "newest": None, "title": None, "age_hours": None,
                   "max_hours": args.max_hours}
+        if args.expect_date is not None:
+            result["expect_date"] = args.expect_date.isoformat()
     else:
-        result = check(text, now, args.max_hours)
+        result = check(text, now, args.max_hours, expect_date=args.expect_date)
 
     if args.verbose:
         source = args.file or args.url or DEFAULT_URL
@@ -221,7 +275,7 @@ def main(argv=None):
         # Faults on stderr, the OK line on stdout — the repo's convention
         # (staleness, pi-doctor): a caller can branch on the stream too.
         print(line, file=sys.stderr)
-    return {"fresh": 0, "stale": 1, "error": 2}[result["state"]]
+    return {"fresh": 0, "stale": 1, "missing": 1, "error": 2}[result["state"]]
 
 
 if __name__ == "__main__":
