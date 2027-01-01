@@ -277,3 +277,126 @@ def test_tool_is_executable_and_wired():
     assert "OnUnitActiveSec=1h" in timer
     install = (REPO / "install.sh").read_text()
     assert "feed-fresh" in install
+
+
+# ------------------------------------------------------------- slot mode
+
+def test_slot_mode_newest_yesterday_exits_one_naming_today(tmp_path):
+    """The acceptance: newest item dated yesterday exits 1 naming today."""
+    today = NOW.date()
+    feed = tmp_path / "feed.xml"
+    feed.write_text(rss([(rfc822(NOW - timedelta(days=1)), "Cycle 74")]))
+    proc = run_cli("--file", str(feed), "--now", NOW.isoformat(),
+                   "--expect-date", today.isoformat())
+    assert proc.returncode == 1
+    assert "SLOT MISSING" in proc.stderr
+    assert today.isoformat() in proc.stderr          # names the missing date
+    assert "2026-11-12" in proc.stderr               # and the newest's date
+    assert proc.stdout == ""
+
+
+def test_slot_mode_newest_today_exits_zero(tmp_path):
+    """The acceptance: newest item carries today's date exits 0."""
+    today = NOW.date()
+    feed = tmp_path / "feed.xml"
+    feed.write_text(rss([(rfc822(NOW - timedelta(hours=5)), "Cycle 75")]))
+    proc = run_cli("--file", str(feed), "--now", NOW.isoformat(),
+                   "--expect-date", today.isoformat())
+    assert proc.returncode == 0, proc.stderr
+    assert "OK" in proc.stdout
+    assert f"devlog slot {today.isoformat()} present" in proc.stdout
+    assert proc.stderr == ""
+
+
+def test_slot_mode_reads_the_local_date_carried_by_the_timestamp(tmp_path):
+    """00:30 +0100 on the 14th is the 13th in UTC; the publisher's own date
+    is what the slot compares, so the 14th slot is present."""
+    feed = tmp_path / "feed.xml"
+    feed.write_text(rss([("Sat, 14 Nov 2026 00:30:00 +0100", "Cycle 76")]))
+    proc = run_cli("--file", str(feed), "--now", "2026-11-14T01:00:00+00:00",
+                   "--expect-date", "2026-11-14")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_slot_mode_date_comparison_is_the_whole_verdict(tmp_path):
+    """In slot mode --max-hours is not consulted: a post dated the expected
+    date satisfies the slot even when older than the age limit at --now."""
+    feed = tmp_path / "feed.xml"
+    feed.write_text(rss([("Fri, 13 Nov 2026 07:00:00 +0000", "Cycle 75")]))
+    proc = run_cli("--file", str(feed), "--now", "2026-11-20T12:00:00+00:00",
+                   "--expect-date", "2026-11-13", "--max-hours", "1")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+
+
+def test_slot_mode_unit_missing_and_future_date():
+    result = ff.check(rss([(rfc822(NOW - timedelta(days=1)), "y")]), NOW, 36,
+                      expect_date=NOW.date())
+    assert result["state"] == "missing"
+    assert result["expect_date"] == "2026-11-13"
+    assert result["newest_date"] == "2026-11-12"
+    assert "2026-11-13" in ff.format_line(result)
+    assert ff.format_line(result).startswith("feed-fresh: SLOT MISSING — ")
+    later = ff.check(rss([(rfc822(NOW + timedelta(hours=5)), "tomorrow")]), NOW, 36,
+                     expect_date=NOW.date())
+    assert later["state"] == "fresh"
+
+
+def test_slot_mode_json_is_parseable_with_slot_fields(tmp_path):
+    feed = tmp_path / "feed.xml"
+    feed.write_text(rss([(rfc822(NOW - timedelta(days=1)), "Cycle 74")]))
+    proc = run_cli("--file", str(feed), "--now", NOW.isoformat(),
+                   "--expect-date", "2026-11-13", "--json")
+    assert proc.returncode == 1
+    payload = json.loads(proc.stdout)
+    assert payload["state"] == "missing"
+    assert payload["expect_date"] == "2026-11-13"
+    assert payload["newest_date"] == "2026-11-12"
+    assert "SLOT MISSING" in proc.stderr and "2026-11-13" in proc.stderr
+
+
+def test_slot_mode_unmeasurable_stays_exit_two(tmp_path):
+    bad = tmp_path / "bad.xml"
+    bad.write_text("<rss><channel/></rss>")
+    proc = run_cli("--file", str(bad), "--now", NOW.isoformat(),
+                   "--expect-date", "2026-11-13")
+    assert proc.returncode == 2
+    assert "UNMEASURABLE" in proc.stderr
+
+
+def test_slot_mode_rejects_a_malformed_expect_date(tmp_path):
+    feed = tmp_path / "feed.xml"
+    feed.write_text(rss([(rfc822(NOW - timedelta(hours=1)), "Cycle 75")]))
+    for bad in ("20261113", "13/11/2026", "2026-02-30"):
+        proc = run_cli("--file", str(feed), "--now", NOW.isoformat(),
+                       "--expect-date", bad)
+        assert proc.returncode == 2, bad
+        assert "--expect-date" in proc.stderr
+        assert "YYYY-MM-DD" in proc.stderr
+        assert proc.stdout == ""
+
+
+def test_without_the_flag_output_and_json_shape_are_unchanged(tmp_path):
+    """The slot mode is opt-in: no flag means the pre-change lines and keys."""
+    feed = tmp_path / "feed.xml"
+    feed.write_text(rss([(rfc822(NOW - timedelta(hours=2)), "Cycle 75")]))
+    fresh = run_cli("--file", str(feed), "--now", NOW.isoformat())
+    assert fresh.returncode == 0
+    assert fresh.stdout == (
+        f"feed-fresh: OK — newest post {(NOW - timedelta(hours=2)).isoformat()}, "
+        "2.0 h old (limit 36 h)\n")
+    assert fresh.stderr == ""
+
+    stale_feed = tmp_path / "stale.xml"
+    stale_feed.write_text(rss([(rfc822(NOW - timedelta(hours=61.5)), "Cycle 74")]))
+    stale = run_cli("--file", str(stale_feed), "--now", NOW.isoformat())
+    assert stale.returncode == 1
+    assert stale.stderr == (
+        f"feed-fresh: STALE — newest post "
+        f"{(NOW - timedelta(hours=61.5)).isoformat()}, 61.5 h old, "
+        "limit 36 h: the devlog has not posted for 61.5 h\n")
+    assert stale.stdout == ""
+
+    js = run_cli("--file", str(feed), "--now", NOW.isoformat(), "--json")
+    assert set(json.loads(js.stdout)) == {
+        "state", "reason", "newest", "title", "age_hours", "max_hours"}
